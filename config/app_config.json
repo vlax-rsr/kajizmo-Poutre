@@ -1,0 +1,36 @@
+{
+  "app_name": "KAJIZMO - Poutre",
+  "version": "1.0.0",
+  "unite_par_defaut": "kN",
+  "facteur_gravite": 10.0,
+  "unites_disponibles": {
+    "kN": {
+      "label": "Kilonewton (kN)",
+      "facteur": 1.0,
+      "decimales": 2
+    },
+    "daN": {
+      "label": "Décanewton (daN)",
+      "facteur": 100.0,
+      "decimales": 2
+    },
+    "tf": {
+      "label": "Tonne-force (tf)",
+      "facteur": 0.1,
+      "decimales": 3
+    },
+    "kgf": {
+      "label": "Kilogramme-force (kgf)",
+      "facteur": 100.0,
+      "decimales": 2
+    }
+  },
+  "apropos": {
+    "titre": "KAJIZMO - POUTRE",
+    "sous_titre": "Dimensionnement d'une poutre selon BAEL 91 révisé 99",
+    "description": "Application de bureau pour le dimensionnement des poutres en béton armé (flexion, cisaillement, flèche) selon le règlement BAEL 91 révisé 99.",
+    "norme": "BAEL 91 révisé 99",
+    "signature": "© 2027 Riana Stellia"
+  },
+  "guide_rapide": "docs/GUIDE_RAPIDE.md"
+}

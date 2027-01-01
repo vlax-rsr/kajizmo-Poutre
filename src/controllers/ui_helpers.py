@@ -18,10 +18,15 @@ class WidgetNames:
     E_H = "e_h"
     E_L = "e_L"
     
-    # Entrées sollicitations
-    E_MU = "e_Mu"
-    E_MSER = "e_Mser"
-    E_VU = "e_Vu"
+    # Entrées charges appliquées
+    E_G = "e_G"
+    E_Q = "e_Q"
+    E_PU = "e_pu"
+    
+    # Rétrocompatibilité sollicitations
+    E_MU = "e_G"
+    E_MSER = "e_Q"
+    E_VU = "e_pu"
     
     # Matériaux (combobox)
     CB_FC28 = "cb_fc28"

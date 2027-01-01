@@ -1,567 +1,419 @@
 """
-Contrôleur principal optimisé pour Kajizmo.
-Orchestration claire des différentes couches.
+Contrôleur principal de KAJIZMO - Poutre (BAEL 91 révisé 99).
+Orchestre la saisie, les calculs du moteur BAEL, la mise à jour des cartes
+de résultats, l'export TXT et les dialogues Guide rapide / À propos.
 """
 
 import logging
-from PySide6.QtWidgets import QLineEdit, QComboBox, QSpinBox, QLabel, QTextBrowser
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from src.views.main_view import MainView
-from src.views.console_view import qtext_long, qtext_trans, qtext_fleche
-from src.controllers.status_manager import StatusBarManager, CalculStatus
-from src.controllers.input_validators import InputValidator
 from src.controllers.calculation_coordinator import CalculationCoordinator
-from src.controllers.ui_helpers import UIUpdater, WidgetNames
+from src.controllers.input_validators import InputValidator
+from src.services.preferences import (
+    charger_preferences,
+    obtenir_unite,
+    sauvegarder_preferences,
+    unites_depuis_config,
+)
 from src.utils import safe_float
+from src.views.dialogs import AboutDialog, QuickGuideDialog
+from src.views.main_view import MainView, resource_path
 
 logger = logging.getLogger(__name__)
 
 
+def _format_longitudinal_text(compositions: list) -> str:
+    """Formate une liste de tuples (nb, phi) en texte concis, ex. '4 HA 20 + 2 HA 16'."""
+    parts = [f"{int(nb)} HA {int(phi)}" for nb, phi in compositions if nb > 0 and phi > 0]
+    return " + ".join(parts) if parts else "—"
+
+
 class MainController:
-    """
-    Orchestrateur principal - gère les workflows utilisateur.
-    
-    Responsabilités:
-    - Orchestration des workflows (validation -> calcul -> UI)
-    - Gestion des signaux/slots
-    - Coordination entre Vue et Métier
-    """
-    
-    def __init__(self):
-        """Initialise le contrôleur avec ses dépendances."""
+    """Orchestrateur principal de l'application."""
+
+    def __init__(self, app_config: Optional[dict] = None, project_root: Optional[Path] = None):
+        self.app_config = app_config or {
+            "app_name": "KAJIZMO - Poutre",
+            "version": "1.0.0",
+            "apropos": {
+                "titre": "KAJIZMO - POUTRE",
+                "sous_titre": "Dimensionnement d'une poutre selon BAEL 91 révisé 99",
+                "description": (
+                    "Application de bureau pour le dimensionnement des poutres en béton armé "
+                    "(flexion, cisaillement, flèche) selon le règlement BAEL 91 révisé 99."
+                ),
+                "norme": "BAEL 91 révisé 99",
+                "signature": "© 2027 Riana Stellia",
+            },
+            "guide_rapide": "docs/GUIDE_RAPIDE.md",
+        }
+        self.project_root = Path(project_root) if project_root else Path(resource_path("."))
+        self.logo_path = self.project_root / "assets" / "kajizmo_rsa.png"
+        self.guide_path = self.project_root / self.app_config.get("guide_rapide", "docs/GUIDE_RAPIDE.md")
+
         logger.info("Initialisation du MainController")
-        
-        self.view = MainView()
-        self.ui = self.view.ui
-        self.status_manager = StatusBarManager(self.ui.statusbar)
+        self.view = MainView(app_name=self.app_config.get("app_name", "KAJIZMO - Poutre"))
         self.calc_coordinator = CalculationCoordinator()
-        
-        self.status_manager.set_status(CalculStatus.IDLE)
-        
-        # Caches des widgets pour accès rapide
-        self._init_widget_cache()
+
+        # Gestion des unités de force (comme KAJIZMO - Charge-Permanente)
+        self.unites = unites_depuis_config(self.app_config)
+        self.prefs = charger_preferences(self.project_root, self.app_config)
+        self.unite_actuelle = obtenir_unite(self.prefs["unite_force"], self.unites)
+        self._build_units_menu()
+        self._appliquer_libelles_unite()
+
         self._connect_signals()
-        
         logger.info("MainController initialisé avec succès")
-    
-    # ==================== INITIALISATION ====================
-    
-    def _init_widget_cache(self):
-        """Cache les références aux widgets importants."""
-        logger.debug("Initialisation du cache de widgets")
-        
-        # Entrées géométrie et sollicitations
-        self.input_widgets = {
-            'b': self.ui.findChild(QLineEdit, WidgetNames.E_B),
-            'h': self.ui.findChild(QLineEdit, WidgetNames.E_H),
-            'L': self.ui.findChild(QLineEdit, WidgetNames.E_L),
-            'Mu': self.ui.findChild(QLineEdit, WidgetNames.E_MU),
-            'Mser': self.ui.findChild(QLineEdit, WidgetNames.E_MSER),
-            'Vu': self.ui.findChild(QLineEdit, WidgetNames.E_VU),
-        }
-        
-        # Combobox (matériaux et armatures)
-        self.combo_widgets = {
-            'fc28': self.ui.findChild(QComboBox, WidgetNames.CB_FC28),
-            'fe': self.ui.findChild(QComboBox, WidgetNames.CB_FE),
-            'fis': self.ui.findChild(QComboBox, WidgetNames.CB_FIS),
-            'phi_1': self.ui.findChild(QComboBox, WidgetNames.CB_PHI_1),
-            'phi_2': self.ui.findChild(QComboBox, WidgetNames.CB_PHI_2),
-            'phi_3': self.ui.findChild(QComboBox, WidgetNames.CB_PHI_3),
-            'phi_4': self.ui.findChild(QComboBox, WidgetNames.CB_PHI_4),
-        }
-        
-        # Spinbox (nombre de barres)
-        self.spin_widgets = {
-            'nb_1': self.ui.findChild(QSpinBox, WidgetNames.SPIN_NB_1),
-            'nb_2': self.ui.findChild(QSpinBox, WidgetNames.SPIN_NB_2),
-            'nb_3': self.ui.findChild(QSpinBox, WidgetNames.SPIN_NB_3),
-            'nb_4': self.ui.findChild(QSpinBox, WidgetNames.SPIN_NB_4),
-        }
-        
-        # Labels de résultat
-        self.result_labels = {
-            'sec': self.ui.findChild(QLabel, WidgetNames.LBL_SEC),
-            'cis': self.ui.findChild(QLabel, WidgetNames.LBL_CIS),
-            'areel': self.ui.findChild(QLabel, WidgetNames.LBL_AREEL),
-            'valid': self.ui.findChild(QLabel, WidgetNames.LBL_VALID),
-            'f': self.ui.findChild(QLabel, WidgetNames.LBL_F),
-        }
-        
-        # Text browsers pour affichage résultats
-        self.text_browsers = {
-            'long': self.ui.findChild(QTextBrowser, WidgetNames.TB_RESULTAT),
-            'trans': self.ui.findChild(QTextBrowser, WidgetNames.TB_RESULTAT_2),
-        }
-        
-        logger.debug("Cache de widgets initialisé")
-    
+
     def _connect_signals(self):
-        """Connecte tous les signaux aux slots."""
-        logger.debug("Connexion des signaux")
-        
-        # Boutons principaux
-        if self.ui.b_armLong:
-            self.ui.b_armLong.clicked.connect(self.calculer_section_theorique)
-        if self.ui.b_armTrans:
-            self.ui.b_armTrans.clicked.connect(self.calculer_armature_transversale)
-        if self.ui.b_export:
-            self.ui.b_export.clicked.connect(self.action_export_txt)
-        if self.ui.b_reset:
-            self.ui.b_reset.clicked.connect(self._reset)
-        
-        # Suivi des modifications
-        for widget in self.input_widgets.values():
-            if widget:
-                widget.textChanged.connect(lambda t, w=widget: self._on_input_after_warning(w))
-                widget.textChanged.connect(lambda t, w=widget: self._on_input_changed(w))
-        
-        for entry_widget in [self.combo_widgets['fc28'], self.combo_widgets['fe'], self.combo_widgets['fis']]:
-            if entry_widget:
-                entry_widget.currentTextChanged.connect(lambda t, w=entry_widget: self._on_input_after_warning(w))
-                entry_widget.currentTextChanged.connect(lambda t, w=entry_widget: self._on_input_changed(w))
-        
-        # Recalcul instantané de la section réelle
-        for nb_widget in [self.spin_widgets['nb_1'], self.spin_widgets['nb_2'], self.spin_widgets['nb_3']]:
-            if nb_widget:
-                nb_widget.valueChanged.connect(self._mettre_a_jour_section_reelle)
-        
-        for phi_widget in [self.combo_widgets['phi_1'], self.combo_widgets['phi_2'], self.combo_widgets['phi_3']]:
-            if phi_widget:
-                phi_widget.currentTextChanged.connect(self._mettre_a_jour_section_reelle)
-        
-        logger.debug("Signaux connectés")
-    
-    # ==================== CALLBACKS SIGNAUX ====================
-    
-    def _on_input_changed(self, widget):
-        """Appelé quand une entrée change."""
-        if self.calc_coordinator.poutre_actuelle is None:
-            return
-        
-        # Ignorer les champs vides
-        if isinstance(widget, QLineEdit) and not widget.text().strip():
-            return
-        
-        if isinstance(widget, QComboBox) and not widget.currentText().strip():
-            return
-        
-        UIUpdater.apply_warning_style(widget)
-        self.status_manager.set_status(
-            CalculStatus.WARNING,
-            "Valeurs modifiées - recalculez",
-            duration_ms=5000
-        )
+        # Actions de l'en-tête
+        self.view.b_export.clicked.connect(self.action_export_txt)
+        self.view.b_reset.clicked.connect(self.action_reset)
+        self.view.act_guide.triggered.connect(self.action_show_guide)
+        self.view.act_about.triggered.connect(self.action_show_about)
 
-        logger.debug(f"Input modifié: {widget.objectName()}")
+        # Bascule Charges (G, Q) / Sollicitations
+        self.view.cb_mode_saisie.currentIndexChanged.connect(self._changer_mode_saisie)
 
-    def _on_input_after_warning(self, widget):
-        if widget:
-            UIUpdater.reset_after_warning(widget)
+        # Actions principales
+        self.view.b_armLong.clicked.connect(self.calculer_ferraillage_complet)
+        self.view.btn_auto_bars.clicked.connect(self.action_proposer_barres_auto)
 
-    # ==================== CALCUL LONGITUDINAL ====================
-    
-    def calculer_section_theorique(self):
-        """Calcule la section d'armature longitudinale théorique."""
-        logger.info("=" * 70)
-        logger.info("Début du calcul section théorique")
-        logger.info("=" * 70)
-        
+        # Recalcul instantané de A_réelle et du texte Longitudinale
+        for spin in [self.view.spin_nb_1, self.view.spin_nb_2, self.view.spin_nb_3]:
+            spin.valueChanged.connect(self._mettre_a_jour_section_reelle)
+        for combo in [self.view.cb_phi_1, self.view.cb_phi_2, self.view.cb_phi_3]:
+            combo.currentTextChanged.connect(self._mettre_a_jour_section_reelle)
+
+        # Recalcul instantané de Transversale quand nb_brins ou Ø_t change
+        self.view.spin_nb_4.valueChanged.connect(self.calculer_armature_transversale)
+        self.view.cb_phi_4.currentTextChanged.connect(self.calculer_armature_transversale)
+
+    def _build_units_menu(self):
+        """Construit le sous-menu ⋮ → Unités (kN, daN, tf, kgf)."""
+        self.view.menu_unites.clear()
+        self._unit_group = QActionGroup(self.view.window)
+        self._unit_group.setExclusive(True)
+        for symbole, unite in self.unites.items():
+            act = QAction(unite.label, self.view.window)
+            act.setCheckable(True)
+            act.setChecked(symbole == self.unite_actuelle.symbole)
+            act.triggered.connect(lambda _checked, s=symbole: self._changer_unite(s))
+            self._unit_group.addAction(act)
+            self.view.menu_unites.addAction(act)
+
+    def _appliquer_libelles_unite(self):
+        s = self.unite_actuelle.symbole
+        self.view.lbl_u_g.setText(f"{s}/m")
+        self.view.lbl_u_q.setText(f"{s}/m")
+        self.view.lbl_u_mu.setText(f"{s}·m")
+        self.view.lbl_u_mser.setText(f"{s}·m")
+        self.view.lbl_u_vu.setText(s)
+
+    def _changer_unite(self, nouveau_symbole: str):
+        if nouveau_symbole not in self.unites or nouveau_symbole == self.unite_actuelle.symbole:
+            return
+        ancienne = self.unite_actuelle
+        nouvelle = self.unites[nouveau_symbole]
+        ratio = nouvelle.facteur / ancienne.facteur
+
+        # Convertir les champs déjà remplis
+        for widget in (self.view.e_G, self.view.e_Q, self.view.e_Mu, self.view.e_Mser, self.view.e_Vu):
+            txt = widget.text().strip()
+            if txt:
+                val = safe_float(txt, -1.0)
+                if val >= 0:
+                    widget.setText(f"{val * ratio:.{nouvelle.decimales}f}")
+
+        self.unite_actuelle = nouvelle
+        self.prefs["unite_force"] = nouvelle.symbole
+        sauvegarder_preferences(self.project_root, self.prefs)
+        self._appliquer_libelles_unite()
+
+    def _changer_mode_saisie(self, index: int):
+        self.view.stack_sollic.setCurrentIndex(index)
+
+    def _get_charges_actuelles(self):
+        """Calcule G total (en kN/m, poids propre béton inclus si coché) et Q (en kN/m)."""
+        facteur = self.unite_actuelle.facteur
+        g_base = safe_float(self.view.e_G.text(), 0.0) / facteur
+        q = safe_float(self.view.e_Q.text(), 0.0) / facteur
+
+        if self.view.chk_poids_propre.isChecked():
+            b_cm = safe_float(self.view.e_b.text(), 0.0)
+            h_cm = safe_float(self.view.e_h.text(), 0.0)
+            if b_cm > 0 and h_cm > 0:
+                g_base += 25.0 * (b_cm / 100.0) * (h_cm / 100.0)
+
+        return g_base, q
+
+    def _get_fissuration_code(self) -> str:
+        texte = self.view.cb_fis.currentText().lower()
+        if "peu" in texte:
+            return "FPP"
+        if "très" in texte or "tres" in texte:
+            return "FTP"
+        return "FP"
+
+    # ==================== CALCUL COMPLET ====================
+
+    def calculer_ferraillage_complet(self):
+        """Exécute le dimensionnement complet BAEL 91."""
+        logger.info("Début du dimensionnement complet BAEL 91")
         try:
-            # Étape 1: Valider les entrées
-            self.status_manager.set_status(CalculStatus.CALCULATING)
-            UIUpdater.reset_all_input_styles(list(self.input_widgets.values()))
-            UIUpdater.reset_all_input_styles(list(self.combo_widgets.values()))
-            logger.debug("Validation des entrées en cours...")
-            
-            b = safe_float(self.input_widgets['b'].text() if self.input_widgets['b'] else "0")
-            h = safe_float(self.input_widgets['h'].text() if self.input_widgets['h'] else "0")
-            l = safe_float(self.input_widgets['L'].text() if self.input_widgets['L'] else "0")
-            mu = safe_float(self.input_widgets['Mu'].text() if self.input_widgets['Mu'] else "0")
-            mser = safe_float(self.input_widgets['Mser'].text() if self.input_widgets['Mser'] else "0")
-            vu = safe_float(self.input_widgets['Vu'].text() if self.input_widgets['Vu'] else "0")
-            
-            is_valid, errors = InputValidator.valider_toutes_entrees(
-                str(b), str(h), str(l), str(mu), str(mser), str(vu)
-            )
-            
-            if not is_valid:
-                logger.warning(f"Validation échouée: {len(errors)} erreur(s)")
-                self._handle_validation_errors(errors)
-                return
-            
-            logger.info(f"✓ Validation réussie: b={b} cm, h={h} cm, L={l} m, Mu={mu} kN.m, Mser={mser} kN.m, Vu={vu} kN")
-            
-            # Étape 2: Construire la poutre
-            logger.debug("Construction de la poutre...")
-            fc28 = safe_float(self.combo_widgets['fc28'].currentText(), 25)
-            fe = safe_float(self.combo_widgets['fe'].currentText(), 500)
-            fis = self.combo_widgets['fis'].currentText()
-            
-            poutre = self.calc_coordinator.construire_poutre(
-                b, h, l, fc28, fe, fis, mu, mser, vu
-            )
-            
-            if not poutre:
-                logger.error("Impossible de créer la poutre")
-                self.status_manager.set_status(CalculStatus.ERROR, "Erreur création poutre")
-                return
-            
-            # Étape 3: Calculer ferraillage longitudinal
-            logger.debug("Calcul du ferraillage longitudinal...")
-            arm_long = self.calc_coordinator.calculer_ferraillage_longitudinal()
-            A_t_final = arm_long.get("A_t_final_cm2", 0.0)
-            
-            # Étape 4: Vérifier cisaillement
-            logger.debug("Vérification du cisaillement...")
-            cis = self.calc_coordinator.verifier_cisaillement()
-            
-            # Étape 5: Vérifier flèche
-            logger.debug("Vérification de la flèche...")
-            fleche = self.calc_coordinator.verifier_fleche()
-            
-            # Étape 6: Mettre à jour l'interface
-            logger.debug("Mise à jour de l'interface...")
-            self._update_longitudinal_results(arm_long, cis, fleche, A_t_final)
-            
-            # Étape 7: Mettre à jour les diamètres transversaux si composition saisie
-            self._mettre_a_jour_section_reelle()
-            
-            # ✓ Succès
-            self.status_manager.set_status(
-                CalculStatus.SUCCESS,
-                f"Aₜ = {A_t_final:.2f} cm²",
-                duration_ms=3000
-            )
-            
-            logger.info(f"✓ Calcul réussi: Aₜ = {A_t_final:.2f} cm²")
-            logger.info("=" * 70)
-        
-        except Exception as e:
-            logger.error(f"✗ Erreur calcul section théorique: {e}", exc_info=True)
-            self.status_manager.set_status(CalculStatus.ERROR, str(e))
-            self.view.show_error(
-                "Erreur de calcul",
-                "Le calcul longitudinal a échoué",
-                str(e)
-            )
-    
-    def _handle_validation_errors(self, errors: list):
-        """Gère les erreurs de validation."""
-        logger.warning(f"Erreurs de validation: {errors}")
-        
-        # Appliquer les styles d'erreur aux champs concernés
-        for error_msg in errors:
-            if "largeur" in error_msg.lower():
-                UIUpdater.apply_error_style(self.input_widgets['b'])
-            elif "hauteur" in error_msg.lower():
-                UIUpdater.apply_error_style(self.input_widgets['h'])
-            elif "portée" in error_msg.lower():
-                UIUpdater.apply_error_style(self.input_widgets['L'])
-            elif "Mu" in error_msg:
-                UIUpdater.apply_error_style(self.input_widgets['Mu'])
-            elif "Mser" in error_msg:
-                UIUpdater.apply_error_style(self.input_widgets['Mser'])
-            elif "Vu" in error_msg:
-                UIUpdater.apply_error_style(self.input_widgets['Vu'])
-        
-        self.status_manager.set_status(
-            CalculStatus.ERROR,
-            f"{len(errors)} erreur(s)",
-            duration_ms=5000
-        )
-        self.view.show_error(
-            "Erreur de saisie",
-            "Données invalides",
-            "• " + "\n• ".join(errors)
-        )
-    
-    def _update_longitudinal_results(self, arm_long, cis, fleche, A_t_final):
-        """Met à jour les résultats du ferraillage longitudinal."""
-        logger.debug("Mise à jour des résultats longitudinaux...")
-        
-        # Section théorique
-        UIUpdater.update_result_label(
-            self.result_labels['sec'],
-            A_t_final,
-            arm_long.get("condition", False),
-            unit="cm²"
-        )
-        
-        # Cisaillement
-        UIUpdater.update_check_icon(
-            self.result_labels['cis'],
-            cis.get("condition", False),
-            self.view.pixmap_valide,
-            self.view.pixmap_erreur
-        )
-        
-        # Flèche
-        UIUpdater.update_check_icon(
-            self.result_labels['f'],
-            fleche.get("condition", False),
-            self.view.pixmap_valide,
-            self.view.pixmap_erreur
-        )
-        
-        # Afficher les résultats en texte
-        qtext_long(self.calc_coordinator.poutre_actuelle, self.text_browsers['long'])
-        
-        logger.debug("✓ Résultats longitudinaux mis à jour")
-    
-    # ==================== SECTION RÉELLE ====================
-    
-    def _mettre_a_jour_section_reelle(self):
-        """Met à jour la section réelle d'armature longitudinale."""
-        try:
-            if not self.calc_coordinator.poutre_actuelle:
-                return
-            
-            logger.debug("Mise à jour de la section réelle...")
-            
-            # Récupérer les compositions
-            nb1 = int(self.spin_widgets['nb_1'].value() or 0)
-            nb2 = int(self.spin_widgets['nb_2'].value() or 0)
-            nb3 = int(self.spin_widgets['nb_3'].value() or 0)
-            
-            if nb1 == 0 and nb2 == 0 and nb3 == 0:
-                if self.result_labels['areel']:
-                    self.result_labels['areel'].setText("Non calculée")
-                if self.result_labels['valid']:
-                    self.result_labels['valid'].hide()
-                logger.debug("Mise à jour inutile.")
-                return
+            b_text = self.view.e_b.text().strip()
+            h_text = self.view.e_h.text().strip()
+            l_text = self.view.e_L.text().strip()
 
-            compositions = [
-                (int(self.spin_widgets['nb_1'].value() or 0), safe_float(self.combo_widgets['phi_1'].currentText() or "0")),
-                (int(self.spin_widgets['nb_2'].value() or 0), safe_float(self.combo_widgets['phi_2'].currentText() or "0")),
-                (int(self.spin_widgets['nb_3'].value() or 0), safe_float(self.combo_widgets['phi_3'].currentText() or "0")),
-            ]
-            
+            b = safe_float(b_text, 0.0)
+            h = safe_float(h_text, 0.0)
+            l = safe_float(l_text, 0.0)
 
-            # Mettre à jour via le coordinateur
-            a_reel = self.calc_coordinator.mettre_a_jour_compositions(compositions)
-            
-            # Mettre à jour diamètres transversaux
-            diametres = self.calc_coordinator.get_diametres_arm_trans()
-            UIUpdater.update_diametres_combo(self.combo_widgets['phi_4'], diametres)
-            
-            # Vérifier si ça respecte le minimum
-            if self.calc_coordinator.A_t_final_cm2 > 0:
-                is_valid = a_reel >= self.calc_coordinator.A_t_final_cm2
-                UIUpdater.update_result_label(
-                    self.result_labels['areel'],
-                    a_reel,
-                    is_valid,
-                    unit="cm²"
+            fc28 = safe_float(self.view.cb_fc28.currentText(), 25.0)
+            fe = safe_float(self.view.cb_fe.currentText(), 500.0)
+            fis = self._get_fissuration_code()
+
+            if self.view.cb_mode_saisie.currentIndex() == 1:
+                facteur = self.unite_actuelle.facteur
+                mu_knm = safe_float(self.view.e_Mu.text(), 0.0) / facteur
+                mser_knm = safe_float(self.view.e_Mser.text(), 0.0) / facteur
+                vu_kn = safe_float(self.view.e_Vu.text(), 0.0) / facteur
+
+                is_valid, errors = InputValidator.valider_toutes_entrees_sollicitations(
+                    b_text, h_text, l_text, str(mu_knm), str(mser_knm), str(vu_kn)
                 )
-                
-                if self.result_labels['valid']:
-                    UIUpdater.update_check_icon(
-                        self.result_labels['valid'],
-                        is_valid,
-                        self.view.pixmap_valide,
-                        self.view.pixmap_erreur
-                    )
-                    self.result_labels['valid'].show()
-                
-                logger.debug(f"✓ Section réelle MAJ: {a_reel:.2f} cm² ({is_valid})")
+                if not is_valid:
+                    QMessageBox.warning(self.view.window, "Données invalides", "• " + "\n• ".join(errors))
+                    return
+
+                poutre = self.calc_coordinator.construire_poutre(
+                    b_cm=b, h_cm=h, l_m=l, fc28_MPa=fc28, fe_MPa=fe, fis=fis,
+                    M_u_kNm=mu_knm,
+                    M_ser_kNm=mser_knm,
+                    V_u_kN=vu_kn,
+                )
             else:
-                if self.result_labels['areel']:
-                    self.result_labels['areel'].setText("Non calculée")
-                if self.result_labels['valid']:
-                    self.result_labels['valid'].hide()
-        
+                g, q = self._get_charges_actuelles()
+                is_valid, errors = InputValidator.valider_toutes_entrees_charges(
+                    b_text, h_text, l_text, str(g), str(q)
+                )
+                if not is_valid:
+                    QMessageBox.warning(self.view.window, "Données invalides", "• " + "\n• ".join(errors))
+                    return
+
+                poutre = self.calc_coordinator.construire_poutre(
+                    b_cm=b, h_cm=h, l_m=l, fc28_MPa=fc28, fe_MPa=fe, fis=fis,
+                    G_kN_m=g, Q_kN_m=q,
+                )
+
+            if not poutre:
+                QMessageBox.critical(self.view.window, "Erreur", "Impossible de créer la poutre.")
+                return
+
+            # 1. Flexion longitudinale
+            arm_long = self.calc_coordinator.calculer_ferraillage_longitudinal()
+            ath = arm_long.get("A_t_final_cm2", 0.0)
+            ac = arm_long.get("A_c_final_cm2", 0.0)
+            self.view.lbl_sec.setText(f"{ath:.2f} cm²")
+            self._update_comp_card(ac, poutre)
+
+            # 2. Cisaillement et flèche
+            cis = self.calc_coordinator.verifier_cisaillement()
+            fleche = self.calc_coordinator.verifier_fleche()
+
+            # 3. Proposition automatique longitudinale si aucune barre saisie
+            if (
+                self.view.spin_nb_1.value() == 0
+                and self.view.spin_nb_2.value() == 0
+                and self.view.spin_nb_3.value() == 0
+                and ath > 0
+            ):
+                self.action_proposer_barres_auto()
+            else:
+                self._mettre_a_jour_section_reelle()
+
+            # 4. Armatures transversales
+            self.calculer_armature_transversale()
+
+            # 5. Mise à jour de la carte Vérifications
+            self._update_verifications_card(cis, fleche)
+
         except Exception as e:
-            logger.error(f"Erreur MAJ section réelle: {e}", exc_info=True)
-            self.status_manager.set_status(CalculStatus.ERROR, "Erreur section réelle")
-    
-    # ==================== CALCUL TRANSVERSAL ====================
-    
-    def calculer_armature_transversale(self):
-        """Calcule l'armature transversale."""
-        logger.info("=" * 70)
-        logger.info("Début du calcul armature transversale")
-        logger.info("=" * 70)
-        
-        if not self.calc_coordinator.poutre_actuelle:
-            logger.warning("Tentative de calcul transversal sans poutre calculée")
-            self.status_manager.set_status(
-                CalculStatus.ERROR,
-                "Calculez d'abord l'armature longitudinale",
-                duration_ms=4000
-            )
+            logger.error(f"Erreur calcul : {e}", exc_info=True)
+            QMessageBox.critical(self.view.window, "Erreur de calcul", str(e))
+
+    def action_proposer_barres_auto(self):
+        """Remplit automatiquement la combinaison optimale de barres longitudinales."""
+        if not self.calc_coordinator.poutre_actuelle or self.calc_coordinator.A_t_final_cm2 <= 0:
+            self.calculer_ferraillage_complet()
             return
-        
+
+        combinaison = self.calc_coordinator.proposer_armatures_longitudinales()
+        if combinaison:
+            self.view.spin_nb_1.setValue(0)
+            self.view.spin_nb_2.setValue(0)
+            self.view.spin_nb_3.setValue(0)
+
+            for idx, (spin, combo) in enumerate([
+                (self.view.spin_nb_1, self.view.cb_phi_1),
+                (self.view.spin_nb_2, self.view.cb_phi_2),
+                (self.view.spin_nb_3, self.view.cb_phi_3),
+            ]):
+                if idx < len(combinaison):
+                    n, phi = combinaison[idx]
+                    spin.setValue(int(n))
+                    found = combo.findText(str(int(phi)))
+                    if found >= 0:
+                        combo.setCurrentIndex(found)
+
+        self._mettre_a_jour_section_reelle()
+
+    def _mettre_a_jour_section_reelle(self):
+        """Met à jour A_réelle (couleur vert/rouge sans texte OK) et la carte Longitudinale."""
+        compositions = [
+            (self.view.spin_nb_1.value(), safe_float(self.view.cb_phi_1.currentText(), 0)),
+            (self.view.spin_nb_2.value(), safe_float(self.view.cb_phi_2.currentText(), 0)),
+            (self.view.spin_nb_3.value(), safe_float(self.view.cb_phi_3.currentText(), 0)),
+        ]
+        areel = self.calc_coordinator.mettre_a_jour_compositions(compositions)
+        ath = self.calc_coordinator.A_t_final_cm2
+
+        self.view.lbl_areel.setText(f"{areel:.2f} cm²")
+        self.view.lbl_res_long.setText(_format_longitudinal_text(compositions))
+
+        # Indication par couleur uniquement sur le contour EXTÉRIEUR (vert si vérifiée, rouge sinon)
+        if ath > 0 and areel > 0:
+            if areel >= ath:
+                self.view.lbl_areel.setStyleSheet("color: #1E7A46; font-size: 21px; font-weight: 700; background: transparent; border: none;")
+                self.view.box_areel.setStyleSheet("QFrame#FormulaPill { background-color: #ECFDF5; border: 1.5px solid #1E7A46; border-radius: 10px; }")
+            else:
+                self.view.lbl_areel.setStyleSheet("color: #C9372C; font-size: 21px; font-weight: 700; background: transparent; border: none;")
+                self.view.box_areel.setStyleSheet("QFrame#FormulaPill { background-color: #FDF2F2; border: 1.5px solid #C9372C; border-radius: 10px; }")
+        else:
+            self.view.lbl_areel.setStyleSheet("color: #17365D; font-size: 21px; font-weight: 700; background: transparent; border: none;")
+            self.view.box_areel.setStyleSheet("")
+
+    def calculer_armature_transversale(self):
+        """Calcule l'armature transversale et affiche « HA {Ø} — esp. {st} cm »."""
+        if not self.calc_coordinator.poutre_actuelle:
+            return
         try:
-            self.status_manager.set_status(CalculStatus.CALCULATING)
-            
-            # Réinitialiser les styles d'erreur
-            UIUpdater.reset_style(self.spin_widgets['nb_4'])
-            UIUpdater.reset_style(self.combo_widgets['phi_4'])
-            
-            # Valider les entrées transversales
-            logger.debug("Validation des entrées transversales...")
-            nb_brin = int(self.spin_widgets['nb_4'].value() or 0)
-            is_valid, msg = InputValidator.valider_nb_brins(nb_brin)
-            if not is_valid:
-                logger.warning(f"Validation nb_brins échouée: {msg}")
-                UIUpdater.apply_error_style(self.spin_widgets['nb_4'])
-                self.status_manager.set_status(CalculStatus.ERROR, msg, duration_ms=3000)
-                return
-            
-            phi_t_text = self.combo_widgets['phi_4'].currentText()
-            is_valid, msg = InputValidator.valider_diametre(phi_t_text)
-            if not is_valid:
-                logger.warning(f"Validation diamètre échouée: {msg}")
-                UIUpdater.apply_error_style(self.combo_widgets['phi_4'])
-                self.status_manager.set_status(CalculStatus.ERROR, msg, duration_ms=3000)
-                return
-            
-            phi_t = int(safe_float(phi_t_text))
-            logger.info(f"✓ Validation réussie: nb_brin={nb_brin}, phi_t={phi_t}")
-            
-            # Calculer ferraillage transversal
-            logger.debug("Calcul du ferraillage transversal...")
-            result = self.calc_coordinator.calculer_ferraillage_transversale(nb_brin, phi_t)
-            
-            # Afficher résultats
-            qtext_trans(
-                self.calc_coordinator.poutre_actuelle,
-                self.text_browsers['trans'],
-                nb_brin,
-                phi_t
-            )
-            
-            self.status_manager.set_status(
-                CalculStatus.SUCCESS,
-                f"Calcul transversal réussi | Sₜ = {result.get('st', 0):.2f} cm",
-                duration_ms=3000
-            )
-            logger.info(f"✓ Calcul réussi: St₀={result.get('st0', 0):.1f} cm, Sₜ={result.get('st', 0):.1f} cm")
-            logger.info("=" * 70)
-        
+            nb_brins = self.view.spin_nb_4.value()
+            phi_t = int(safe_float(self.view.cb_phi_4.currentText(), 8.0))
+            res = self.calc_coordinator.calculer_ferraillage_transversale(nb_brin=nb_brins, phi_t=phi_t)
+            st_val = res.get("st", 0.0)
+            st_txt = f"{st_val:.0f}" if abs(st_val - round(st_val)) < 0.05 else f"{st_val:.1f}"
+            self.view.lbl_res_trans.setText(f"HA {phi_t} — esp. {st_txt} cm")
         except Exception as e:
-            logger.error(f"✗ Erreur calcul transversal: {e}", exc_info=True)
-            self.status_manager.set_status(CalculStatus.ERROR, str(e))
-    
-    # ==================== BOUTON EXPORT ====================
+            logger.warning(f"Erreur transversal : {e}")
+
+    def _update_comp_card(self, ac_cm2: float, poutre):
+        """Affiche la carte Armatures comprimées uniquement lorsque A_c > 0."""
+        if ac_cm2 > 0.01:
+            reco = poutre.proposer_armatures_longitudinales(
+                A_requis_cm2=ac_cm2, b_cm=poutre.b_cm, h_cm=poutre.h_cm
+            )
+            reco_txt = _format_longitudinal_text(reco)
+            self.view.lbl_ac_val.setText(f"A'<sub>th</sub> : <b>{ac_cm2:.2f} cm²</b>")
+            self.view.lbl_ac_reco.setText(f"Recommandé : {reco_txt}")
+            self.view.card_comp.setVisible(True)
+        else:
+            self.view.card_comp.setVisible(False)
+        self.view.window.adjustSize()
+        self.view.window.setFixedSize(660, max(540, self.view.window.sizeHint().height()))
+
+    def _set_status_pill(self, label, is_valid: bool | None):
+        """Met à jour une pastille VALIDE / NON VALIDE avec rafraîchissement QSS."""
+        if is_valid is None:
+            label.setText("—")
+            label.setObjectName("StatusPillNeutral")
+        elif is_valid:
+            label.setText("VALIDE")
+            label.setObjectName("StatusPillValid")
+        else:
+            label.setText("NON VALIDE")
+            label.setObjectName("StatusPillInvalid")
+        label.style().unpolish(label)
+        label.style().polish(label)
+
+    def _update_verifications_card(self, cis: dict, fleche: dict):
+        """Met à jour les pastilles Cisaillement et Flèche (VALIDE / NON VALIDE)."""
+        self._set_status_pill(self.view.lbl_verif_cis, bool(cis.get("condition", False)))
+        self._set_status_pill(self.view.lbl_verif_fleche, bool(fleche.get("condition", False)))
+
+    # ==================== ACTIONS MENU & EN-TÊTE ====================
+
+    def action_show_guide(self):
+        dlg = QuickGuideDialog(
+            guide_path=self.guide_path,
+            app_name=self.app_config.get("app_name", "KAJIZMO - Poutre"),
+            parent=self.view.window,
+        )
+        dlg.exec()
+
+    def action_show_about(self):
+        dlg = AboutDialog(
+            app_config=self.app_config,
+            logo_path=self.logo_path,
+            parent=self.view.window,
+        )
+        dlg.exec()
 
     def action_export_txt(self):
-        """Méthode de slot liée au bouton d'export dans le contrôleur."""
-        # Sécurité : récupération du vrai widget QMainWindow/QWidget de l'interface
-        parent_widget = None
-        if hasattr(self, 'view') and hasattr(self.view, 'ui'):
-            parent_widget = self.view.ui
-        elif hasattr(self, 'ui'):
-            parent_widget = self.ui
-
-        # 1. Ouvrir l'explorateur natif pour choisir l'emplacement du fichier
-        chemin, _ = QFileDialog.getSaveFileName(
-            parent_widget,                     
-            "Enregistrer le rapport technique",
-            "Note_de_calcul_poutre_BAEL.txt",
-            "Fichiers Texte (*.txt)"
-        )
-        
-        # Si l'utilisateur clique sur "Annuler" ou ferme la fenêtre
-        if not chemin:
-            logger.info("Export TXT annulé par l'utilisateur.")
-            return
-            
-        try:
-            # 2. Récupération dynamique des paramètres transversaux actuels
-            phi_t = 0
-            nb_brins = 0
-            
-            # Récupération sécurisée du diamètre transversal (ex: cb_phi_4 ou phi_4 dans vos caches)
-            combo_phi = self.combo_widgets.get('phi_4') or self.combo_widgets.get('cb_phi_4')
-            if combo_phi:
-                try:
-                    phi_t = int(combo_phi.currentText())
-                except ValueError:
-                    phi_t = 0
-                    
-            # Récupération sécurisée du nombre de brins (ex: spin_nb_4 ou nb_4)
-            spin_nb = self.spin_widgets.get('nb_4') or self.spin_widgets.get('spin_nb_4')
-            if spin_nb:
-                nb_brins = spin_nb.value()
-
-            # 3. Exécution du traitement de génération de fichier via le Coordinateur
-            self.calc_coordinator.export_txt(
-                chemin_fichier=chemin,
-                phi_t=phi_t,
-                nb_brins=nb_brins
-            )
-            
-            # 4. Message visuel de succès pour l'utilisateur
-            from PySide6.QtWidgets import QMessageBox
+        if not self.calc_coordinator.poutre_actuelle:
             QMessageBox.information(
-                parent_widget, 
-                "Export Réussi", 
-                "La note de calcul technique BAEL a été enregistrée avec succès !"
+                self.view.window,
+                "Export impossible",
+                "Calculez d'abord la poutre avant d'exporter.",
             )
-            self.status_manager.set_status(CalculStatus.SUCCESS, "Export TXT réussi")
-            
-        except Exception as e:
-            logger.error(f"Échec de l'action d'exportation TXT : {e}", exc_info=True)
-            from PySide6.QtWidgets import QMessageBox
-            QMessageBox.critical(
-                parent_widget, 
-                "Erreur d'Export", 
-                f"Impossible d'exporter la note de calcul :\n{str(e)}"
-            )
-            self.status_manager.set_status(CalculStatus.ERROR, "Échec de l'export")
+            return
 
-    # ==================== RÉINITIALISATION ====================
-    
-    def _reset(self):
-        """Réinitialise tous les calculs et l'interface."""
-        logger.info("=" * 70)
-        logger.info("Réinitialisation complète de l'application")
-        logger.info("=" * 70)
-        
-        # 1. Réinitialiser l'état métier
+        chemin, filtre = QFileDialog.getSaveFileName(
+            self.view.window,
+            "Exporter la note de calcul BAEL 91",
+            "Note_de_calcul_Poutre_BAEL91.csv",
+            "Rapport CSV (*.csv);;Note de calcul Texte (*.txt)",
+        )
+        if chemin:
+            nb_brins = self.view.spin_nb_4.value()
+            phi_t = int(safe_float(self.view.cb_phi_4.currentText(), 8.0))
+            if chemin.lower().endswith(".csv") or ("csv" in filtre.lower() and not chemin.lower().endswith(".txt")):
+                if not chemin.lower().endswith(".csv"):
+                    chemin += ".csv"
+                self.calc_coordinator.export_csv(chemin, phi_t=phi_t, nb_brins=nb_brins)
+                QMessageBox.information(self.view.window, "Succès", "Rapport CSV exporté avec succès.")
+            else:
+                self.calc_coordinator.export_txt(chemin, phi_t=phi_t, nb_brins=nb_brins)
+                QMessageBox.information(self.view.window, "Succès", "Note de calcul TXT exportée avec succès.")
+
+    def action_reset(self):
         self.calc_coordinator.reinitialiser()
-        
-        # 2. Réinitialiser les labels de résultat
-        UIUpdater.reset_all_result_labels(self.result_labels)
-        
-        # 3. Vider les text browsers
-        UIUpdater.clear_text_browsers(list(self.text_browsers.values()))
-        
-        # 4. Réinitialiser les spinbox
-        for spin in self.spin_widgets.values():
-            if spin:
-                spin.setValue(0)
-        
-        # 5. Réinitialiser les combo à défaut
-        if self.combo_widgets['fc28']:
-            self.combo_widgets['fc28'].setCurrentIndex(1)
-        if self.combo_widgets['fe']:
-            self.combo_widgets['fe'].setCurrentIndex(1)
-        if self.combo_widgets['fis']:
-            self.combo_widgets['fis'].setCurrentIndex(0)
-        
-        for phi_key in ['phi_1', 'phi_2', 'phi_3']:
-            if self.combo_widgets[phi_key]:
-                self.combo_widgets[phi_key].setCurrentIndex(1)
-        
-        # 6. Réinitialiser les styles
-        UIUpdater.reset_all_input_styles(list(self.input_widgets.values()))
-        UIUpdater.reset_all_input_styles(list(self.combo_widgets.values()))
-        
-        # 7. Update status
-        self.status_manager.set_status(CalculStatus.IDLE, "Réinitialisé", duration_ms=2000)
-        
-        logger.info("✓ Réinitialisation complète")
-        logger.info("=" * 70)
-    
-    # ==================== AFFICHAGE ====================
-    
+        for w in [
+            self.view.e_b, self.view.e_h, self.view.e_L,
+            self.view.e_G, self.view.e_Q,
+            self.view.e_Mu, self.view.e_Mser, self.view.e_Vu,
+        ]:
+            w.clear()
+        self.view.e_c.setText("3.0")
+        self.view.chk_poids_propre.setChecked(False)
+        self.view.lbl_sec.setText("—")
+        self.view.card_comp.setVisible(False)
+        self.view.window.adjustSize()
+        self.view.window.setFixedSize(660, max(540, self.view.window.sizeHint().height()))
+        self.view.lbl_areel.setText("0.00 cm²")
+        self.view.lbl_areel.setStyleSheet("color: #17365D; font-size: 21px; font-weight: 700; background: transparent; border: none;")
+        self.view.box_areel.setStyleSheet("")
+        self.view.spin_nb_1.setValue(0)
+        self.view.spin_nb_2.setValue(0)
+        self.view.spin_nb_3.setValue(0)
+        self.view.lbl_res_long.setText("—")
+        self.view.lbl_res_trans.setText("—")
+        self._set_status_pill(self.view.lbl_verif_cis, None)
+        self._set_status_pill(self.view.lbl_verif_fleche, None)
+
     def show(self):
-        """Affiche la fenêtre principale."""
-        if self.ui:
-            self.ui.show()
-            logger.info("Fenêtre principale affichée")
+        self.view.show()

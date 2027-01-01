@@ -271,9 +271,9 @@ class GraphicsConfig:
 
 # Configuration de l'application globale
 APP_CONFIG = {
-    'app_name': 'Kajizmo',
-    'app_version': '0.9.0',
-    'app_subtitle': 'Outil de calcul BAEL pour poutres en béton armé - BAEL 91 mod. 99',
+    'app_name': 'KAJIZMO - Poutre',
+    'app_version': '1.0.0',
+    'app_subtitle': 'Dimensionnement d\'une poutre selon BAEL 91 révisé 99',
     'enable_logging': True,
     'log_level': 'DEBUG',
 }

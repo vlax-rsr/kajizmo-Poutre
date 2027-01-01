@@ -1,155 +1,120 @@
-# main.py
-"""
-main.py - Point d'entrée de l'application Kajizmo
-Intègre tous les modules améliorés: statusbar, style moderne
-"""
+"""Point d'entrée principal de KAJIZMO - Poutre (BAEL 91 révisé 99)."""
 
-import sys
-import os
+import json
 import logging
+import sys
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication, QSplashScreen
-from PySide6.QtGui import QPixmap
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QLocale, QTimer
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QMessageBox
 
-from config import APP_CONFIG
-
-# Ajouter les chemins du projet
-PROJECT_ROOT = Path(__file__).parent
-SRC_PATH = PROJECT_ROOT / "src"
-sys.path.insert(0, str(SRC_PATH))
-
-# Imports après configuration des chemins
 from src.controllers.main_controller import MainController
+from src.views.splash import KajizmoSplashScreen
+from src.views.theme import build_stylesheet
 
-def resource_path(relative_path):
-    """ Rend les chemins d'accès compatibles avec PyInstaller et le mode Dev """
-    if hasattr(sys, '_MEIPASS'):
-        return os.path.join(sys._MEIPASS, relative_path)
-    return os.path.join(os.path.abspath("."), relative_path)
 
-def setup_logging():
-    """Configure le système de logging."""
-    log_level = logging.INFO if APP_CONFIG['log_level'] == 'INFO' else logging.DEBUG
+def get_base_dir() -> Path:
+    """Retourne la racine du projet (compatible développement et bundle PyInstaller)."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS)
+    return Path(__file__).resolve().parent
+
+
+def load_app_config(base_dir: Path) -> dict:
+    """Charge config/app_config.json avec valeurs de secours."""
+    cfg_path = base_dir / "config" / "app_config.json"
+    if cfg_path.exists():
+        try:
+            return json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {
+        "app_name": "KAJIZMO - Poutre",
+        "version": "1.0.0",
+        "apropos": {
+            "titre": "KAJIZMO - POUTRE",
+            "sous_titre": "Dimensionnement d'une poutre selon BAEL 91 révisé 99",
+            "description": (
+                "Application de bureau pour le dimensionnement des poutres en béton armé "
+                "(flexion, cisaillement, flèche) selon le règlement BAEL 91 révisé 99."
+            ),
+            "norme": "BAEL 91 révisé 99",
+            "signature": "© 2027 Riana Stellia",
+        },
+        "guide_rapide": "docs/GUIDE_RAPIDE.md",
+    }
+
+
+def setup_logging(base_dir: Path) -> logging.Logger:
+    """Configure la journalisation locale dans logs/application.log."""
+    log_dir = base_dir / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / "application.log"
 
     if sys.platform == "win32":
         for stream_name in ("stdout", "stderr"):
             stream = getattr(sys, stream_name, None)
             if stream is not None and hasattr(stream, "reconfigure"):
-                stream.reconfigure(encoding='utf-8')
-    
-    log_stream = (
-        getattr(sys, "stdout", None)
-        or getattr(sys, "__stdout__", None)
-        or getattr(sys, "stderr", None)
-        or getattr(sys, "__stderr__", None)
-    )
+                stream.reconfigure(encoding="utf-8")
+
+    handlers: list[logging.Handler] = [logging.FileHandler(log_file, encoding="utf-8")]
+    stream = getattr(sys, "stdout", None) or getattr(sys, "__stdout__", None)
+    if stream is not None:
+        handlers.append(logging.StreamHandler(stream))
+
     logging.basicConfig(
-        level=log_level,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-        handlers=[
-            logging.FileHandler('kajizmo.log', encoding='utf-8'),
-            logging.StreamHandler(log_stream)
-        ]
+        level=logging.INFO,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+        handlers=handlers,
+        force=True,
     )
-    
     return logging.getLogger(__name__)
 
-def load_stylesheet():
-    """Charge et retourne la feuille de style CSS."""
-    stylesheet_path = resource_path(os.path.join("assets", "styles", "stylesheet_enhanced.css"))
-    
-    if os.path.exists(stylesheet_path):
-        with open(stylesheet_path, 'r', encoding='utf-8') as f:
-            return f.read()
-    else:
-        logger.warning(f"Stylesheet non trouvé: {stylesheet_path}")
-        return ""
 
-def show_splash_screen(app):
-    """Affiche un écran de démarrage (splash screen) optionnel."""
-    try:
-        splash_path = resource_path(os.path.join("assets", "icons", "splash.png"))
-        
-        if os.path.exists(splash_path):
-            splash_pixmap = QPixmap(splash_path)
-            splash = QSplashScreen(splash_pixmap)
-            splash.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
-            splash.show()
-            
-            splash.showMessage(
-                f"Initialisation de {APP_CONFIG['app_name']} v{APP_CONFIG['app_version']}...",
-                Qt.AlignBottom | Qt.AlignCenter,
-                Qt.white
-            )
-            
-            app.processEvents()
-            return splash
-    except Exception as e:
-        logger.warning(f"Impossible de charger le splash screen: {e}")
-    
-    return None
+def main() -> int:
+    base_dir = get_base_dir()
+    if str(base_dir / "src") not in sys.path:
+        sys.path.insert(0, str(base_dir))
 
+    QLocale.setDefault(QLocale(QLocale.Language.French, QLocale.Country.France))
 
-def main():
-    """Point d'entrée principal de l'application."""
-    # Créer l'application
     app = QApplication(sys.argv)
-    
-    # Configuration de l'application
-    app.setApplicationName(APP_CONFIG['app_name'])
-    app.setApplicationVersion(APP_CONFIG['app_version'])
-    
-    # Logging
-    global logger
-    logger = setup_logging()
-    logger.info(f"Démarrage de {APP_CONFIG['app_name']} v{APP_CONFIG['app_version']}")
-    
-    # Splash screen
-    splash = show_splash_screen(app)
-    
-    # Charger le stylesheet
-    logger.info("Chargement du stylesheet...")
-    stylesheet = load_stylesheet()
-    if stylesheet:
-        app.setStyleSheet(stylesheet)
-        logger.info("Stylesheet chargé avec succès")
-    else:
-        logger.warning("Utilisation du style par défaut")
-    
-    # Créer le contrôleur principal
-    logger.info("Initialisation du contrôleur...")
+    app_config = load_app_config(base_dir)
+    logger = setup_logging(base_dir)
+
+    app_name = app_config.get("app_name", "KAJIZMO - Poutre")
+    version = app_config.get("version", "1.0.0")
+    app.setApplicationName(app_name)
+    app.setApplicationVersion(version)
+
+    assets_dir = base_dir / "assets"
+    icon_path = assets_dir / "kajizmo_rsa.ico"
+    logo_path = assets_dir / "kajizmo_rsa.png"
+    if icon_path.exists():
+        app.setWindowIcon(QIcon(str(icon_path)))
+
+    app.setStyleSheet(build_stylesheet(assets_dir))
+
+    splash = KajizmoSplashScreen(
+        logo_path=logo_path,
+        title=app_config.get("apropos", {}).get("titre", "KAJIZMO - POUTRE"),
+        subtitle=app_config.get("apropos", {}).get("sous_titre", "Dimensionnement d'une poutre selon BAEL 91 révisé 99"),
+        min_duration_ms=1800,
+    )
+    logger.info(f"Démarrage de {app_name} v{version}")
     try:
-        controller = MainController()
-        logger.info("Contrôleur initialisé avec succès")
+        controller = MainController(app_config=app_config, project_root=base_dir)
     except Exception as e:
-        logger.error(f"Erreur lors de l'initialisation du contrôleur: {e}", exc_info=True)
-        if splash:
-            splash.close()
-        
-        # Afficher un message d'erreur
-        from PySide6.QtWidgets import QMessageBox
-        QMessageBox.critical(
-            None,
-            "Erreur d'initialisation",
-            f"Impossible de démarrer l'application:\n{e}"
-        )
+        logger.error(f"Erreur d'initialisation : {e}", exc_info=True)
+        splash.close()
+        QMessageBox.critical(None, "Erreur d'initialisation", f"Impossible de démarrer l'application :\n{e}")
         return 1
-    
-    # Afficher la fenêtre principale
-    logger.info("Affichage de la fenêtre principale...")
-    controller.show()
-    
-    # Fermer le splash screen
-    if splash:
-        QTimer.singleShot(1000, splash.close)
-    
-    # Boucle d'événements
-    logger.info("Application démarrée. En attente d'entrée utilisateur...")
+
+    splash.start_intro(on_finished=controller.show)
+
     exit_code = app.exec()
-    
-    logger.info(f"Application fermée (code: {exit_code})")
+    logger.info(f"Application fermée (code : {exit_code})")
     return exit_code
 
 
