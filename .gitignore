@@ -5,9 +5,14 @@ __pycache__/
 venv/
 .vscode/
 build/
+.build_tmp/
 dist/
 *.spec
+*.exe
+*.rar
+*.zip
 logs/
 *.log
 *.lnk
+Thumbs.db
 config/preferences.json
