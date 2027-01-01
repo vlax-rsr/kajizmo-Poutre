@@ -18,7 +18,8 @@ Application de bureau Python / PySide6 dédiée au **dimensionnement des poutres
 
 ## Release
 
-Le binaire Windows autonome peut être généré via `build_exe.bat` (sortie dans `dist/`).
+- **Dernière version** : [KAJIZMO - Poutre v1.0.0](https://github.com/vlax-rsr/kajizmo-Poutre/releases/latest)
+- Le binaire Windows autonome peut être généré via `build_exe.bat` (sortie dans `dist/`).
 
 ## Démarrage
 
